@@ -22,9 +22,22 @@ const path = require('path');
 const fs = require('fs');
 const { createClient } = require('@supabase/supabase-js');
 const { Telegraf } = require('telegraf');
-const jwt = require('jsonwebtoken'); // <-- ДОБАВЛЕНО
-const { GoogleGenerativeAI } = require('@google/generative-ai'); // <-- ДОБАВЛЕНО
-const ADMIN_ID = '5dac82e8-6c01-4f5e-865b-69d817a727cc'; // Твой секретный ID
+const jwt = require('jsonwebtoken');
+const { GoogleGenerativeAI } = require('@google/generative-ai');
+const ADMIN_ID = '5dac82e8-6c01-4f5e-865b-69d817a727cc';
+
+// ===== ТЕСТОВЫЙ АККАУНТ ДЛЯ МОДЕРАТОРОВ RUSTORE / GOOGLE PLAY =====
+const TEST_PHONE_DIGITS = '79990000000';
+const TEST_CODE = '123456';
+
+function isTestPhone(phone) {
+  if (!phone) return false;
+  let digits = String(phone).replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('8')) {
+    digits = '7' + digits.slice(1);
+  }
+  return digits === TEST_PHONE_DIGITS;
+}
 
 const JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET) {
@@ -113,7 +126,7 @@ bot.on('contact', async (ctx) => {
   const sharedPhone = contact.phone_number.replace(/\D/g, '');
   const expectedPhone = pendingVerifications.get(chatId);
   if (!expectedPhone) {
-    await ctx.reply("️ Пожалуйста, сначала используйте ссылку из приложения TradeTJ.");
+    await ctx.reply("⚠️ Пожалуйста, сначала используйте ссылку из приложения TradeTJ.");
     return;
   }
   const isMatch = sharedPhone.endsWith(expectedPhone.slice(-10)) || sharedPhone === expectedPhone;
@@ -148,6 +161,12 @@ app.post('/api/send-sms', async (req, res) => {
     const { phone } = req.body;
     if (!phone) return res.status(400).json({ error: 'Телефон обязателен' });
 
+    // Мгновенный ответ для тестового номера модераторов
+    if (isTestPhone(phone)) {
+      console.log(`🧪 Тестовый вход (send-sms) для ${phone}, код: ${TEST_CODE}`);
+      return res.json({ success: true });
+    }
+
     const code = Math.floor(100000 + Math.random() * 900000).toString();
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
@@ -171,7 +190,7 @@ app.post('/api/send-sms', async (req, res) => {
         psw: psw,
         phones: cleanPhone,
         mes: `TradeTJ: ваш код подтверждения ${code}`,
-        fmt: '3' // Ответ в формате JSON
+        fmt: '3'
       });
 
       const smsResponse = await fetch(`https://smsc.ru/sys/send.php?${params.toString()}`);
@@ -208,6 +227,25 @@ app.post('/api/verify-code', async (req, res) => {
     const { phone, code } = req.body;
     if (!phone || !code) {
       return res.status(400).json({ error: 'Телефон и код обязательны' });
+    }
+
+    // Проверка тестового номера модераторов
+    if (isTestPhone(phone)) {
+      if (code.trim() !== TEST_CODE) {
+        return res.status(400).json({ error: 'Неверный код' });
+      }
+      let { data: user } = await supabase.from('users').select('*').eq('phone', phone).single();
+      if (!user) {
+        const { data: newUser, error: createError } = await supabase
+          .from('users')
+          .insert([{ phone, name: 'Тестовый пользователь' }])
+          .select()
+          .single();
+        if (createError) throw createError;
+        user = newUser;
+      }
+      const token = jwt.sign({ sub: user.id }, JWT_SECRET, { expiresIn: '24h' });
+      return res.json({ success: true, user: { id: user.id, phone: user.phone }, token });
     }
 
     // Защита от подбора кода
@@ -254,7 +292,7 @@ app.post('/api/verify-code', async (req, res) => {
       user = newUser;
     }
 
-    // Удаляем использованные коды для этого номера, чтобы их нельзя было ввести повторно
+    // Удаляем использованные коды для этого номера
     await supabase.from('sms_codes').delete().eq('phone', phone);
     failedAttempts.delete(phone);
 
@@ -271,6 +309,25 @@ app.post('/api/verify-telegram-code', async (req, res) => {
   try {
     const { phone, code } = req.body;
     if (!phone || !code) return res.status(400).json({ error: 'Телефон и код обязательны' });
+
+    // Проверка тестового номера модераторов (если модератор введёт код через вкладку Telegram)
+    if (isTestPhone(phone)) {
+      if (code.trim() !== TEST_CODE) {
+        return res.status(400).json({ error: 'Неверный код' });
+      }
+      let { data: user } = await supabase.from('users').select('*').eq('phone', phone).single();
+      if (!user) {
+        const { data: newUser, error: createError } = await supabase
+          .from('users')
+          .insert([{ phone, name: 'Тестовый пользователь' }])
+          .select()
+          .single();
+        if (createError) throw createError;
+        user = newUser;
+      }
+      const token = jwt.sign({ sub: user.id }, JWT_SECRET, { expiresIn: '24h' });
+      return res.json({ success: true, user: { id: user.id, phone: user.phone }, token });
+    }
 
     const { data: binding, error: bindingError } = await supabase
       .from('telegram_bindings')
@@ -338,7 +395,6 @@ app.post('/api/verify-telegram-code', async (req, res) => {
 // ===== Пользователь: Получить данные (для аватарки) =====
 app.get('/api/users/:id', requireAuth, async (req, res) => {
   try {
-    // Обновляем время последнего визита (если это твой профиль)
     await supabase.from('users').update({ last_seen: new Date().toISOString() }).eq('id', req.params.id);
 
     const { data, error } = await supabase.from('users').select('id, name, avatar_url, created_at, is_blocked, warnings, last_seen').eq('id', req.params.id).single();
@@ -348,6 +404,7 @@ app.get('/api/users/:id', requireAuth, async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
+
 // ===== Пользователь: Обновить аватарку =====
 app.put('/api/users/:userId/avatar', requireAuth, async (req, res) => {
   try {
@@ -425,7 +482,6 @@ async function sendPushNotification(targetUserId, title, body, dataPayload = {})
 
     if (!targetUser || !targetUser.fcm_token) return;
 
-    // Все значения в data должны быть строками
     const stringData = {};
     for (const [key, val] of Object.entries(dataPayload)) {
       if (val !== null && val !== undefined) {
@@ -449,7 +505,6 @@ async function sendPushNotification(targetUserId, title, body, dataPayload = {})
     console.log(`✅ Пуш отправлен пользователю ${targetUserId}`);
   } catch (err) {
     console.log('❌ Ошибка отправки пуша:', err.message);
-    // Если пользователь удалил приложение или токен устарел — очищаем его в базе
     if (
       err.code === 'messaging/registration-token-not-registered' ||
       err.code === 'messaging/invalid-registration-token'
@@ -464,11 +519,10 @@ app.get('/api/listings', async (req, res) => {
   try {
     let query = supabase.from('listings').select('*, users!listings_user_id_fkey(name, phone, avatar_url)');
     if (req.query.user_id) {
-  query = query.eq('user_id', req.query.user_id);
-} else {
-  // Если это не запрос профиля конкретного пользователя, показываем только непроданные
-  query = query.eq('is_sold', false);
-}
+      query = query.eq('user_id', req.query.user_id);
+    } else {
+      query = query.eq('is_sold', false);
+    }
     if (req.query.category) query = query.eq('category', req.query.category);
     if (req.query.city) query = query.eq('city', req.query.city);
     if (req.query.search) query = query.ilike('title', `%${req.query.search}%`);
@@ -603,6 +657,7 @@ app.post('/api/admin/ads', requireAuth, async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
+
 // 3. Включить / выключить баннер
 app.put('/api/admin/ads/:id', requireAuth, async (req, res) => {
   try {
@@ -649,18 +704,15 @@ app.delete('/api/admin/ads/:id', requireAuth, async (req, res) => {
 // ===== Объявления: Создать =====
 app.post('/api/listings', requireAuth, async (req, res) => {
   try {
-    // ДОБАВИЛИ city в конце
     const { title, price, description, category, images, image_url, phone, latitude, longitude, city } = req.body;
     if (!title || !price) return res.status(400).json({ error: 'title и price обязательны' });
 
     const userId = req.userId;
 
-    // ===== ВОТ ЭТИ 3 СТРОЧКИ НУЖНО ДОБАВИТЬ =====
     const { data: user } = await supabase.from('users').select('is_blocked').eq('id', userId).single();
     if (user && user.is_blocked) {
       return res.status(403).json({ error: 'Ваш аккаунт заблокирован. Свяжитесь с поддержкой.' });
     }
-    // =============================================
 
     const { data, error } = await supabase.from('listings').insert([{
       user_id: userId, title, price, description, category, images, image_url, phone, latitude, longitude,
@@ -672,6 +724,7 @@ app.post('/api/listings', requireAuth, async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 });
+
 // ===== Объявления: Удалить =====
 app.delete('/api/listings/:id', requireAuth, async (req, res) => {
   try {
@@ -688,7 +741,6 @@ app.put('/api/listings/:id', requireAuth, async (req, res) => {
   try {
     const { title, price, description, category, images, image_url, city } = req.body;
 
-    // Собираем объект только с теми полями, которые пришли
     const updateData = {};
     if (title) updateData.title = title;
     if (price) updateData.price = price;
@@ -698,7 +750,6 @@ app.put('/api/listings/:id', requireAuth, async (req, res) => {
     if (image_url) updateData.image_url = image_url;
     if (city) updateData.city = city;
 
-    // Проверка владельца перед обновлением
     const { data: existing } = await supabase.from('listings').select('user_id').eq('id', req.params.id).single();
     if (!existing) {
       return res.status(404).json({ error: 'Объявление не найдено' });
@@ -770,11 +821,9 @@ app.post('/api/upload', requireAuth, upload.single('photo'), async (req, res) =>
   try {
     if (!req.file) return res.status(400).json({ error: 'Файл не загружен' });
     
-    const fs = require('fs');
     const fileBuffer = fs.readFileSync(req.file.path);
     const fileName = `${Date.now()}-${req.file.originalname}`;
     
-    // Загружаем файл в Supabase Storage
     const { data, error } = await supabase.storage
       .from('listings')
       .upload(fileName, fileBuffer, {
@@ -783,12 +832,10 @@ app.post('/api/upload', requireAuth, upload.single('photo'), async (req, res) =>
         upsert: false
       });
     
-    // Удаляем временный файл с сервера
     fs.unlinkSync(req.file.path);
     
     if (error) throw error;
     
-    // Получаем публичный URL
     const { data: { publicUrl } } = supabase.storage
       .from('listings')
       .getPublicUrl(fileName);
@@ -895,17 +942,14 @@ app.delete('/api/blocks/:blockedUserId', requireAuth, async (req, res) => {
 // ===== Сообщения: Получить =====
 app.get('/api/messages', requireAuth, async (req, res) => {
   try {
-    // Используем req.userId как первого участника, otherUserId из query как второго
     const { otherUserId, listing_id } = req.query;
     if (!otherUserId) return res.status(400).json({ error: 'otherUserId обязателен' });
 
     const user1 = req.userId;
     const user2 = otherUserId;
 
-   // Обновляем время последнего визита
     await supabase.from('users').update({ last_seen: new Date().toISOString() }).eq('id', user1);
 
-   // Помечаем входящие сообщения от собеседника как прочитанные
     let markReadQuery = supabase
       .from('messages')
       .update({ is_read: true })
@@ -922,7 +966,6 @@ app.get('/api/messages', requireAuth, async (req, res) => {
 
     let query = supabase.from('messages').select('*').or(orCondition);
 
-    // Оставляем фильтр по listing_id (или убираем, если хочешь, чтобы чат был общим)
     if (listing_id && listing_id !== 'null' && listing_id !== 'undefined') {
       query = query.eq('listing_id', listing_id);
     }
@@ -991,7 +1034,6 @@ app.post('/api/messages', requireAuth, async (req, res) => {
 
     const senderId = req.userId;
 
-    // ===== Проверка блокировки между пользователями =====
     const { data: blockCheck } = await supabase
       .from('blocked_users')
       .select('id')
@@ -1001,7 +1043,6 @@ app.post('/api/messages', requireAuth, async (req, res) => {
     if (blockCheck && blockCheck.length > 0) {
       return res.status(403).json({ error: 'Отправка сообщений недоступна: пользователь заблокирован' });
     }
-    // =====================================================
 
     const { data, error } = await supabase.from('messages').insert([{
       sender_id: senderId,
@@ -1014,7 +1055,6 @@ app.post('/api/messages', requireAuth, async (req, res) => {
     }]).select().single();
     if (error) throw error;
 
-        // ===== СОЗДАЕМ УВЕДОМЛЕНИЕ В БАЗЕ И ОТПРАВЛЯЕМ ПУШ =====
     try {
       const { data: sender } = await supabase
         .from('users')
@@ -1074,16 +1114,14 @@ app.post('/api/messages', requireAuth, async (req, res) => {
     } catch (notifError) {
       console.log('❌ Ошибка уведомления/пуша:', notifError.message);
     }
-    // =====================================
 
     res.status(201).json(data);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 });
-// ===== УВЕДОМЛЕНИЯ =====
 
-// 1. Получить уведомления пользователя
+// ===== УВЕДОМЛЕНИЯ =====
 app.get('/api/notifications/:userId', requireAuth, async (req, res) => {
   try {
     const { data, error } = await supabase
@@ -1098,7 +1136,6 @@ app.get('/api/notifications/:userId', requireAuth, async (req, res) => {
   }
 });
 
-// 2. Отметить уведомление как прочитанное
 app.put('/api/notifications/:id/read', requireAuth, async (req, res) => {
   try {
     const { error } = await supabase
@@ -1113,7 +1150,6 @@ app.put('/api/notifications/:id/read', requireAuth, async (req, res) => {
   }
 });
 
-// ===== Счётчики непрочитанных сообщений и уведомлений =====
 app.get('/api/unread-counts', requireAuth, async (req, res) => {
   try {
     const userId = req.userId;
@@ -1140,7 +1176,6 @@ app.get('/api/unread-counts', requireAuth, async (req, res) => {
   }
 });
 
-// 3. Функция для создания уведомления (будем вызывать её из других роутов)
 async function createNotification(userId, title, subtitle, type) {
   try {
     await supabase.from('notifications').insert([{
@@ -1170,14 +1205,11 @@ app.get('/api/conversations/:userId', requireAuth, async (req, res) => {
     const seen = new Set();
 
     for (const msg of (data || [])) {
-      // Группируем только по участникам диалога (без listing_id)
       const key = `${msg.sender_id}-${msg.receiver_id}`;
       const reverseKey = `${msg.receiver_id}-${msg.sender_id}`;
 
       if (!seen.has(key) && !seen.has(reverseKey)) {
         seen.add(key);
-
-        // Определяем, кто собеседник
         const otherUser = msg.sender_id === userId ? msg.receiver : msg.sender;
 
         conversations.push({
@@ -1194,9 +1226,7 @@ app.get('/api/conversations/:userId', requireAuth, async (req, res) => {
   }
 });
 
-// ==========================================================
-// ===== НЕЙРОСЕТЬ (ИИ): Генерация описания ================
-// ==========================================================
+// ===== НЕЙРОСЕТЬ (ИИ): Генерация описания =====
 app.post('/api/ai/generate', requireAuth, async (req, res) => {
   try {
     const { title, category, price } = req.body;
@@ -1221,12 +1251,12 @@ app.post('/api/ai/generate', requireAuth, async (req, res) => {
       Цена: ${price || 'Не указана'}
       
       Требования:
-      1. Длина: 3-4 предложения.
-      2. Пиши от первого лица (например, "Продаю...", "Отличное состояние...").
-      3. Выдели главные преимущества (состояние, комплектация, причина продажи).
-      4. В конце добавь призыв к действию (например, "Пишите в чат", "Звоните").
-      5. Без лишних смайликов, максимум 1-2.
-      6. Пиши на русском языке.
+1. Длина: 3-4 предложения.
+2. Пиши от первого лица (например, "Продаю...", "Отличное состояние...").
+3. Выдели главные преимущества (состояние, комплектация, причина продажи).
+4. В конце добавь призыв к действию (например, "Пишите в чат", "Звоните").
+5. Без лишних смайликов, максимум 1-2.
+6. Пиши на русском языке.
     `;
 
     const result = await model.generateContent(prompt);
@@ -1362,7 +1392,6 @@ app.post('/api/reviews', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Нельзя оставить отзыв самому себе' });
     }
 
-    // Проверяем, не оставлял ли уже этот пользователь отзыв
     const { data: existing } = await supabase
       .from('reviews')
       .select('id')
@@ -1381,7 +1410,6 @@ app.post('/api/reviews', requireAuth, async (req, res) => {
 
     if (error) throw error;
 
-    // ===== УВЕДОМЛЕНИЕ В БАЗУ =====
     try {
       await supabase.from('notifications').insert([{
         user_id: seller_id,
@@ -1395,7 +1423,6 @@ app.post('/api/reviews', requireAuth, async (req, res) => {
       console.log('❌ Ошибка создания уведомления:', notifError.message);
     }
 
-    // ===== ПУШ В ШТОРКУ =====
     await sendPushNotification(
       seller_id,
       'Новый отзыв ⭐',
@@ -1436,7 +1463,6 @@ app.post('/api/reports', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Заполните все поля' });
     }
 
-    // Проверяем, не жаловался ли уже этот пользователь на это объявление
     const { data: existing } = await supabase
       .from('reports')
       .select('id')
@@ -1455,155 +1481,4 @@ app.post('/api/reports', requireAuth, async (req, res) => {
 
     if (error) throw error;
 
-    // ===== УВЕДОМЛЕНИЕ В БАЗУ =====
     try {
-      await supabase.from('notifications').insert([{
-        user_id: ADMIN_ID,
-        title: 'Новая жалоба ⚠️',
-        subtitle: `Причина: ${reason}`,
-        type: 'report'
-      }]);
-      console.log('✅ Уведомление о жалобе создано для админа');
-    } catch (notifError) {
-      console.log('❌ Ошибка создания уведомления:', notifError.message);
-    }
-
-    // ===== ПУШ В ШТОРКУ =====
-    await sendPushNotification(
-      ADMIN_ID,
-      'Новая жалоба ⚠️',
-      `Причина: ${reason}`,
-      { type: 'report', listingId: listing_id }
-    );
-
-    res.status(201).json(data);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// ===== АДМИНКА: Получить все жалобы =====
-app.get('/api/admin/reports', requireAuth, async (req, res) => {
-  try {
-    if (req.userId !== ADMIN_ID) {
-      return res.status(403).json({ error: 'Доступ запрещен. Вы не администратор.' });
-    }
-
-    // Получаем жалобы вместе с данными объявления
-    const { data, error } = await supabase
-      .from('reports')
-      .select('*, listings!reports_listing_id_fkey(id, title, image_url, price, user_id)')
-      .order('created_at', { ascending: false });
-
-    if (error) throw error;
-    res.json(data || []);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// ===== TELEGRAM WEBHOOK =====
-const webhookPath = `/webhook/${process.env.TELEGRAM_BOT_TOKEN}`;
-app.use(bot.webhookCallback(webhookPath));
-
-// ===== Тестовый роут =====
-app.get('/', (req, res) => {
-  res.send(' TradeTJ Backend & Telegram Bot are running!');
-});
-
-// ===== УДАЛЕНИЕ АККАУНТА (Требование Google Play) =====
-app.delete('/api/account', requireAuth, async (req, res) => {
-  try {
-    const userId = req.userId;
-
-    // Удаляем связанные данные пользователя
-    await supabase.from('favorites').delete().eq('user_id', userId);
-    await supabase.from('blocked_users').delete().or(`blocker_id.eq.${userId},blocked_id.eq.${userId}`);
-    await supabase.from('messages').delete().or(`sender_id.eq.${userId},receiver_id.eq.${userId}`);
-    await supabase.from('listings').delete().eq('user_id', userId);
-
-    // Удаляем самого пользователя
-    const { error } = await supabase.from('users').delete().eq('id', userId);
-    if (error) throw error;
-
-    res.json({ success: true });
-  } catch (error) {
-    console.error('Ошибка удаления аккаунта:', error);
-    res.status(500).json({ error: error.message });
-  }
-});
-
-// Публичная страница для поля "Delete account URL" в Google Play Console
-app.get('/delete-account', (req, res) => {
-  res.send(`
-    <!DOCTYPE html>
-    <html lang="ru">
-    <head>
-      <meta charset="UTF-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <title>Удаление аккаунта — TradeTJ</title>
-      <style>
-        body { font-family: sans-serif; max-width: 600px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #222; }
-        h1 { color: #FF6B00; }
-      </style>
-    </head>
-    <body>
-      <h1>Удаление аккаунта в TradeTJ</h1>
-      <p>Вы можете полностью удалить свой аккаунт и все связанные с ним данные (объявления, сообщения, избранное) в любой момент:</p>
-      <ol>
-        <li>Откройте приложение <b>TradeTJ</b> на телефоне.</li>
-        <li>Перейдите во вкладку <b>Профиль</b>.</li>
-        <li>Нажмите кнопку <b>«Удалить аккаунт»</b> внизу экрана и подтвердите действие.</li>
-      </ol>
-      <p>Все данные удаляются безвозвратно сразу после подтверждения.</p>
-    </body>
-    </html>
-  `);
-});
-
-// ===== ПОЛИТИКА КОНФИДЕНЦИАЛЬНОСТИ (Для Google Play Console) =====
-app.get('/privacy-policy', (req, res) => {
-  res.send(`
-    <!DOCTYPE html>
-    <html lang="ru">
-    <head>
-      <meta charset="UTF-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <title>Политика конфиденциальности — TradeTJ</title>
-      <style>
-        body { font-family: sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #222; }
-        h1, h2 { color: #FF6B00; }
-      </style>
-    </head>
-    <body>
-      <h1>Политика конфиденциальности TradeTJ</h1>
-      <p>Дата вступления в силу: 20 ноября 2026 г.</p>
-      <p>Настоящая Политика конфиденциальности описывает, как приложение <b>TradeTJ</b> собирает, использует и защищает информацию пользователей.</p>
-
-      <h2>1. Какие данные мы собираем</h2>
-      <ul>
-        <li><b>Номер телефона и имя профиля:</b> для регистрации, авторизации и связи между покупателями и продавцами.</li>
-        <li><b>Контент пользователей:</b> фотографии, описания объявлений и сообщения в чате.</li>
-        <li><b>Технические идентификаторы:</b> токен push-уведомлений (Firebase Cloud Messaging) для доставки уведомлений о новых сообщениях.</li>
-      </ul>
-
-      <h2>2. Как используются данные</h2>
-      <p>Данные используются исключительно для работы сервиса объявлений, отображения товаров, работы встроенного чата и обеспечения безопасности пользователей. Мы не продаём и не передаём персональные данные третьим лицам в рекламных целях.</p>
-
-      <h2>3. Хранение и удаление данных</h2>
-      <p>Все данные передаются по защищённому протоколу HTTPS. Пользователь может в любой момент безвозвратно удалить свой аккаунт и все связанные данные в разделе <b>Профиль → Удалить аккаунт</b> внутри приложения.</p>
-
-      <h2>4. Контакты</h2>
-      <p>По вопросам конфиденциальности и модерации вы можете связаться с администрацией через службу поддержки внутри приложения TradeTJ.</p>
-    </body>
-    </html>
-  `);
-});
-
-// ===== ЗАПУСК =====
-const PORT = process.env.PORT || 3000;
-
-app.listen(PORT, () => {
-  console.log(`🚀 Сервер запущен на порту ${PORT}`);
-  console.log(` Telegram webhook: ${webhookPath}`);
-});
