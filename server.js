@@ -1482,3 +1482,149 @@ app.post('/api/reports', requireAuth, async (req, res) => {
     if (error) throw error;
 
     try {
+      await supabase.from('notifications').insert([{
+        user_id: ADMIN_ID,
+        title: 'Новая жалоба ⚠️',
+        subtitle: `Причина: ${reason}`,
+        type: 'report'
+      }]);
+      console.log('✅ Уведомление о жалобе создано для админа');
+    } catch (notifError) {
+      console.log('❌ Ошибка создания уведомления:', notifError.message);
+    }
+
+    await sendPushNotification(
+      ADMIN_ID,
+      'Новая жалоба ⚠️',
+      `Причина: ${reason}`,
+      { type: 'report', listingId: listing_id }
+    );
+
+    res.status(201).json(data);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ===== АДМИНКА: Получить все жалобы =====
+app.get('/api/admin/reports', requireAuth, async (req, res) => {
+  try {
+    if (req.userId !== ADMIN_ID) {
+      return res.status(403).json({ error: 'Доступ запрещен. Вы не администратор.' });
+    }
+
+    const { data, error } = await supabase
+      .from('reports')
+      .select('*, listings!reports_listing_id_fkey(id, title, image_url, price, user_id)')
+      .order('created_at', { ascending: false });
+
+    if (error) throw error;
+    res.json(data || []);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// ===== TELEGRAM WEBHOOK =====
+const webhookPath = `/webhook/${process.env.TELEGRAM_BOT_TOKEN}`;
+app.use(bot.webhookCallback(webhookPath));
+
+// ===== Тестовый роут =====
+app.get('/', (req, res) => {
+  res.send(' TradeTJ Backend & Telegram Bot are running!');
+});
+
+// ===== УДАЛЕНИЕ АККАУНТА (Требование Google Play) =====
+app.delete('/api/account', requireAuth, async (req, res) => {
+  try {
+    const userId = req.userId;
+
+    await supabase.from('favorites').delete().eq('user_id', userId);
+    await supabase.from('blocked_users').delete().or(`blocker_id.eq.${userId},blocked_id.eq.${userId}`);
+    await supabase.from('messages').delete().or(`sender_id.eq.${userId},receiver_id.eq.${userId}`);
+    await supabase.from('listings').delete().eq('user_id', userId);
+
+    const { error } = await supabase.from('users').delete().eq('id', userId);
+    if (error) throw error;
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Ошибка удаления аккаунта:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Публичная страница для поля "Delete account URL" в Google Play Console
+app.get('/delete-account', (req, res) => {
+  res.send(`
+    <!DOCTYPE html>
+    <html lang="ru">
+    <head>
+      <meta charset="UTF-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      <title>Удаление аккаунта — TradeTJ</title>
+      <style>
+        body { font-family: sans-serif; max-width: 600px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #222; }
+        h1 { color: #FF6B00; }
+      </style>
+    </head>
+    <body>
+      <h1>Удаление аккаунта в TradeTJ</h1>
+      <p>Вы можете полностью удалить свой аккаунт и все связанные с ним данные (объявления, сообщения, избранное) в любой момент:</p>
+      <ol>
+        <li>Откройте приложение <b>TradeTJ</b> на телефоне.</li>
+        <li>Перейдите во вкладку <b>Профиль</b>.</li>
+        <li>Нажмите кнопку <b>«Удалить аккаунт»</b> внизу экрана и подтвердите действие.</li>
+      </ol>
+      <p>Все данные удаляются безвозвратно сразу после подтверждения.</p>
+    </body>
+    </html>
+  `);
+});
+
+// ===== ПОЛИТИКА КОНФИДЕНЦИАЛЬНОСТИ (Для Google Play Console) =====
+app.get('/privacy-policy', (req, res) => {
+  res.send(`
+    <!DOCTYPE html>
+    <html lang="ru">
+    <head>
+      <meta charset="UTF-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      <title>Политика конфиденциальности — TradeTJ</title>
+      <style>
+        body { font-family: sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #222; }
+        h1, h2 { color: #FF6B00; }
+      </style>
+    </head>
+    <body>
+      <h1>Политика конфиденциальности TradeTJ</h1>
+      <p>Дата вступления в силу: 20 ноября 2026 г.</p>
+      <p>Настоящая Политика конфиденциальности описывает, как приложение <b>TradeTJ</b> собирает, использует и защищает информацию пользователей.</p>
+
+      <h2>1. Какие данные мы собираем</h2>
+      <ul>
+        <li><b>Номер телефона и имя профиля:</b> для регистрации, авторизации и связи между покупателями и продавцами.</li>
+        <li><b>Контент пользователей:</b> фотографии, описания объявлений и сообщения в чате.</li>
+        <li><b>Технические идентификаторы:</b> токен push-уведомлений (Firebase Cloud Messaging) для доставки уведомлений о новых сообщениях.</li>
+      </ul>
+
+      <h2>2. Как используются данные</h2>
+      <p>Данные используются исключительно для работы сервиса объявлений, отображения товаров, работы встроенного чата и обеспечения безопасности пользователей. Мы не продаём и не передаём персональные данные третьим лицам в рекламных целях.</p>
+
+      <h2>3. Хранение и удаление данных</h2>
+      <p>Все данные передаются по защищённому протоколу HTTPS. Пользователь может в любой момент безвозвратно удалить свой аккаунт и все связанные данные в разделе <b>Профиль → Удалить аккаунт</b> внутри приложения.</p>
+
+      <h2>4. Контакты</h2>
+      <p>По вопросам конфиденциальности и модерации вы можете связаться с администрацией через службу поддержки внутри приложения TradeTJ.</p>
+    </body>
+    </html>
+  `);
+});
+
+// ===== ЗАПУСК =====
+const PORT = process.env.PORT || 3000;
+
+app.listen(PORT, () => {
+  console.log(`🚀 Сервер запущен на порту ${PORT}`);
+  console.log(` Telegram webhook: ${webhookPath}`);
+});
