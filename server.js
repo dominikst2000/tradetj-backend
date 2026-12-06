@@ -397,9 +397,15 @@ app.post('/api/verify-telegram-code', async (req, res) => {
 // ===== Пользователь: Получить данные (для аватарки) =====
 app.get('/api/users/:id', requireAuth, async (req, res) => {
   try {
-    await supabase.from('users').update({ last_seen: new Date().toISOString() }).eq('id', req.params.id);
+    if (req.userId) {
+      await supabase.from('users').update({ last_seen: new Date().toISOString() }).eq('id', req.userId);
+    }
 
-    const { data, error } = await supabase.from('users').select('id, name, avatar_url, created_at, is_blocked, warnings, last_seen').eq('id', req.params.id).single();
+    const { data, error } = await supabase
+      .from('users')
+      .select('id, name, avatar_url, created_at, is_blocked, warnings, last_seen')
+      .eq('id', req.params.id)
+      .single();
     if (error) throw error;
     res.json(data);
   } catch (error) {
