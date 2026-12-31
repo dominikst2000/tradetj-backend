@@ -246,7 +246,7 @@ app.post('/api/verify-code', async (req, res) => {
         if (createError) throw createError;
         user = newUser;
       }
-      const token = jwt.sign({ sub: user.id }, JWT_SECRET, { expiresIn: '24h' });
+      const token = jwt.sign({ sub: user.id }, JWT_SECRET, { expiresIn: '90d' });
       return res.json({ success: true, user: { id: user.id, phone: user.phone }, token });
     }
 
@@ -327,7 +327,7 @@ app.post('/api/verify-telegram-code', async (req, res) => {
         if (createError) throw createError;
         user = newUser;
       }
-      const token = jwt.sign({ sub: user.id }, JWT_SECRET, { expiresIn: '24h' });
+      const token = jwt.sign({ sub: user.id }, JWT_SECRET, { expiresIn: '90d' });
       return res.json({ success: true, user: { id: user.id, phone: user.phone }, token });
     }
 
@@ -387,7 +387,7 @@ app.post('/api/verify-telegram-code', async (req, res) => {
       .eq('used', false);
 
     failedAttempts.delete(binding.telegram_id);
-    const token = jwt.sign({ sub: user.id }, JWT_SECRET, { expiresIn: '24h' });
+    const token = jwt.sign({ sub: user.id }, JWT_SECRET, { expiresIn: '90d' });
     res.json({ success: true, user: { id: user.id, phone: user.phone }, token });
   } catch (error) {
     res.status(500).json({ error: error.message });
